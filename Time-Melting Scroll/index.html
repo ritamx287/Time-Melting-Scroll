@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Time-Melting Scroll | Warhol x Dali</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Helvetica', 'Arial', sans-serif;
+            user-select: none;
+        }
+
+        #canvas-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+        }
+
+        #ui-layer {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            z-index: 2;
+            color: #fff;
+            mix-blend-mode: difference;
+            pointer-events: none;
+        }
+
+        h1 {
+            font-size: 1.2rem;
+            margin: 0;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            font-weight: 900;
+        }
+
+        p {
+            font-size: 0.8rem;
+            margin-top: 5px;
+            opacity: 0.8;
+        }
+
+        .instruction {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            font-size: 0.8rem;
+            text-align: right;
+            color: #fff;
+            mix-blend-mode: difference;
+            z-index: 2;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h1>Time-Melting Scroll</h1>
+        <p>Warhol Colors // Dali Physics</p>
+    </div>
+
+    <div class="instruction">
+        SCROLL FAST TO MELT<br>
+        CLICK TO PIN
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <!-- Dependencies -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+
+    <script>
+        /**
+         * TEXTURE GENERATOR
+         * creates pop-art style textures programmatically to avoid external assets
+         */
+        const createTexture = (type, width, height, color1, color2) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+
+            // Background
+            ctx.fillStyle = color1;
+            ctx.fillRect(0, 0, width, height);
+
+            if (type === 'header') {
+                ctx.fillStyle = color2;
+                ctx.font = '900 120px Helvetica, Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('MELT', width / 2, height / 2 - 60);
+                ctx.strokeText('MELT', width / 2 + 5, height / 2 - 55);
+
+                ctx.font = 'italic 900 60px Helvetica, Arial';
+                ctx.fillText('EVERYTHING', width / 2, height / 2 + 40);
+            }
+            else if (type === 'grid') {
+                // Warhol-style repeated grid
+                const rows = 4;
+                const cols = 4;
+                const cellW = width / cols;
+                const cellH = height / rows;
+
+                for(let i=0; i<cols; i++) {
+                    for(let j=0; j<rows; j++) {
+                        // Checkerboard colors
+                        ctx.fillStyle = (i + j) % 2 === 0 ? color2 : '#ffffff';
+                        ctx.fillRect(i * cellW, j * cellH, cellW, cellH);
+
+                        // Circle
+                        ctx.beginPath();
+                        ctx.arc(i * cellW + cellW/2, j * cellH + cellH/2, cellW/3, 0, Math.PI * 2);
+                        ctx.fillStyle = (i + j) % 2 === 0 ? color1 : color2;
+                        ctx.fill();
+                    }
+                }
+            }
+            else if (type === 'text') {
+                ctx.fillStyle = color2;
+                ctx.font = '40px Helvetica';
+                ctx.textAlign = 'left';
+                const lineHeight = 50;
+                const lines = [
+                    "The persistence of memory",
+                    "is a fragile illusion.",
+                    "Time drips like wax,",
+                    "reality bends like light.",
+                    "----------------",
+                    "SCROLL VELOCITY: HIGH",
+                    "VISCOSITY: LOW"
+                ];
+                lines.forEach((line, i) => {
+                    ctx.fillText(line, 40, 100 + (i * lineHeight));
+                });
+            }
+            else if (type === 'stripe') {
+                ctx.translate(width/2, height/2);
+                ctx.rotate(Math.PI / 4);
+                ctx.fillStyle = color2;
+                for(let i = -width; i < width; i+=40) {
+                    ctx.fillRect(i, -height, 20, height * 2);
+                }
+                ctx.rotate(-Math.PI / 4);
+                ctx.translate(-width/2, -height/2);
+
+                // Overlay Box
+                ctx.fillStyle = '#000';
+                ctx.fillRect(width/2 - 150, height/2 - 50, 300, 100);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 40px Helvetica';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText("SURREALISM", width/2, height/2);
+            }
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.needsUpdate = true;
+            return texture;
+        };
+
+        /**
+         * SHADER CODE
+         * The melting magic happens here
+         */
+        const vertexShader = `
+            uniform float uTime;
+            uniform float uScrollVelocity;
+            uniform float uIsPinned;
+            uniform float uScrollPos;
+
+            varying vec2 vUv;
+            varying float vNoise;
+
+            // Simple pseudo-random noise
+            float random (vec2 st) {
+                return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123);
+            }
+
+            // 2D Noise
+            float noise (in vec2 st) {
+                vec2 i = floor(st);
+                vec2 f = fract(st);
+
+                // Four corners in 2D of a tile
+                float a = random(i);
+                float b = random(i + vec2(1.0, 0.0));
+                float c = random(i + vec2(0.0, 1.0));
+                float d = random(i + vec2(1.0, 1.0));
+
+                // Smooth Interpolation
+
+                // Cubic Hermite Curve.  Same as SmoothStep()
+                vec2 u = f*f*(3.0-2.0*f);
+                // u = smoothstep(0.,1.,f);
+
+                // Mix 4 corners percentages
+                return mix(a, b, u.x) +
+                        (c - a)* u.y * (1.0 - u.x) +
+                        (d - b) * u.x * u.y;
+            }
+
+            void main() {
+                vUv = uv;
+                vec3 pos = position;
+
+                // Base melt factor driven by scroll velocity
+                float meltIntensity = smoothstep(0.0, 50.0, uScrollVelocity);
+
+                // Create a noise field that moves with time
+                float n = noise(pos.xy * 0.005 + vec2(0.0, uTime * 2.0));
+                vNoise = n;
+
+                // The Melt Logic
+                // If not pinned, displace Y downwards based on noise + velocity
+                if (uIsPinned < 0.5) {
+
+                    // Sine wave distortion
+                    float wave = sin(pos.y * 0.02 + uTime * 3.0) * (uScrollVelocity * 0.5);
+                    pos.x += wave;
+
+                    // Drooping distortion (melt)
+                    // We pull vertices down based on noise and velocity
+                    float drop = n * uScrollVelocity * 3.0;
+
+                    // Make the bottom melt more than the top?
+                    // Let's just melt uniformly for that "sheet of paper in liquid" look
+                    pos.y -= drop;
+
+                    // Add a "stretch" effect
+                    pos.y -= (pos.y * 0.001) * uScrollVelocity;
+                }
+
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+            }
+        `;
+
+        const fragmentShader = `
+            uniform sampler2D uTexture;
+            uniform float uTime;
+            uniform float uScrollVelocity;
+
+            varying vec2 vUv;
+            varying float vNoise;
+
+            void main() {
+                // Color aberration based on velocity
+                float shift = uScrollVelocity * 0.002;
+
+                float r = texture2D(uTexture, vUv + vec2(shift, 0.0)).r;
+                float g = texture2D(uTexture, vUv).g;
+                float b = texture2D(uTexture, vUv - vec2(shift, 0.0)).b;
+
+                vec3 color = vec3(r, g, b);
+
+                // Add a slight "shiny plastic" overlay based on noise
+                // float shine = smoothstep(0.4, 0.6, vNoise) * 0.1;
+                // color += shine;
+
+                gl_FragColor = vec4(color, 1.0);
+            }
+        `;
+
+        /**
+         * MAIN APPLICATION
+         */
+        class App {
+            constructor() {
+                this.container = document.getElementById('canvas-container');
+                this.width = window.innerWidth;
+                this.height = window.innerHeight;
+
+                this.scroll = {
+                    current: 0,
+                    target: 0,
+                    last: 0,
+                    velocity: 0,
+                    limit: 0
+                };
+
+                this.meshes = [];
+                this.init();
+            }
+
+            init() {
+                this.createScene();
+                this.addObjects();
+                this.addEvents();
+                this.render();
+            }
+
+            createScene() {
+                this.scene = new THREE.Scene();
+                this.scene.background = new THREE.Color(0xeeeeee);
+
+                // Orthographic camera for a "2D Web Page" feel
+                const frustumSize = this.height;
+                const aspect = this.width / this.height;
+                this.camera = new THREE.OrthographicCamera(
+                    this.width / -2, this.width / 2,
+                    this.height / 2, this.height / -2,
+                    1, 1000
+                );
+                this.camera.position.set(0, 0, 10);
+
+                this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+                this.renderer.setSize(this.width, this.height);
+                this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+                this.container.appendChild(this.renderer.domElement);
+
+                // Raycaster for pinning
+                this.raycaster = new THREE.Raycaster();
+                this.mouse = new THREE.Vector2();
+            }
+
+            addObjects() {
+                // Section configuration
+                const sectionWidth = Math.min(this.width * 0.8, 800);
+                const sectionHeight = 500;
+                const gap = 50;
+
+                // Define our "pages"
+                const pages = [
+                    { type: 'header', c1: '#FF007F', c2: '#FFFF00' }, // Pink/Yellow (Warhol)
+                    { type: 'grid', c1: '#00FFFF', c2: '#FF0000' },   // Cyan/Red
+                    { type: 'text', c1: '#FFFFFF', c2: '#000000' },   // White/Black
+                    { type: 'stripe', c1: '#4D4DFF', c2: '#80FF00' }, // Blue/Lime
+                    { type: 'header', c1: '#000000', c2: '#FFFFFF' }  // Inverted Header
+                ];
+
+                this.scroll.limit = (pages.length * (sectionHeight + gap)) - this.height + 200;
+
+                // Create geometry once
+                // Needs high segmentation for good vertex displacement
+                const geometry = new THREE.PlaneGeometry(sectionWidth, sectionHeight, 64, 64);
+
+                pages.forEach((page, index) => {
+                    const texture = createTexture(page.type, 1024, 600, page.c1, page.c2);
+
+                    const material = new THREE.ShaderMaterial({
+                        vertexShader: vertexShader,
+                        fragmentShader: fragmentShader,
+                        uniforms: {
+                            uTime: { value: 0 },
+                            uTexture: { value: texture },
+                            uScrollVelocity: { value: 0 },
+                            uIsPinned: { value: 0 },
+                            uScrollPos: { value: 0 }
+                        },
+                        side: THREE.DoubleSide
+                    });
+
+                    const mesh = new THREE.Mesh(geometry, material);
+
+                    // Position vertically
+                    const y = (this.height / 2) - (sectionHeight / 2) - (index * (sectionHeight + gap)) - 50;
+                    mesh.position.set(0, y, 0);
+
+                    // Store initial y for scroll calculation
+                    mesh.userData = {
+                        y: y,
+                        isPinned: false
+                    };
+
+                    this.scene.add(mesh);
+                    this.meshes.push(mesh);
+                });
+            }
+
+            addEvents() {
+                // Scroll interaction
+                window.addEventListener('wheel', (e) => {
+                    this.scroll.target += e.deltaY;
+                    // Clamp scroll
+                    this.scroll.target = Math.max(0, Math.min(this.scroll.target, this.scroll.limit));
+                });
+
+                // Touch support
+                let touchStart = 0;
+                window.addEventListener('touchstart', (e) => {
+                    touchStart = e.touches[0].clientY;
+                });
+
+                window.addEventListener('touchmove', (e) => {
+                    const deltaY = touchStart - e.touches[0].clientY;
+                    this.scroll.target += deltaY * 2;
+                    this.scroll.target = Math.max(0, Math.min(this.scroll.target, this.scroll.limit));
+                    touchStart = e.touches[0].clientY;
+                });
+
+                // Resize
+                window.addEventListener('resize', () => {
+                    this.width = window.innerWidth;
+                    this.height = window.innerHeight;
+
+                    this.camera.left = this.width / -2;
+                    this.camera.right = this.width / 2;
+                    this.camera.top = this.height / 2;
+                    this.camera.bottom = this.height / -2;
+                    this.camera.updateProjectionMatrix();
+
+                    this.renderer.setSize(this.width, this.height);
+                });
+
+                // Click to Pin
+                window.addEventListener('click', (e) => {
+                    this.mouse.x = (e.clientX / this.width) * 2 - 1;
+                    this.mouse.y = -(e.clientY / this.height) * 2 + 1;
+
+                    this.raycaster.setFromCamera(this.mouse, this.camera);
+                    const intersects = this.raycaster.intersectObjects(this.meshes);
+
+                    if (intersects.length > 0) {
+                        const mesh = intersects[0].object;
+                        mesh.userData.isPinned = !mesh.userData.isPinned;
+
+                        // Animate the pin state
+                        gsap.to(mesh.material.uniforms.uIsPinned, {
+                            value: mesh.userData.isPinned ? 1.0 : 0.0,
+                            duration: 0.5,
+                            ease: "power2.out"
+                        });
+
+                        // Visual feedback (scale pop)
+                        gsap.fromTo(mesh.scale,
+                            { x: 0.95, y: 0.95 },
+                            { x: 1, y: 1, duration: 0.4, ease: "elastic.out(1, 0.3)" }
+                        );
+                    }
+                });
+            }
+
+            render() {
+                const time = performance.now() * 0.001;
+
+                // Smooth scroll logic
+                this.scroll.current = THREE.MathUtils.lerp(this.scroll.current, this.scroll.target, 0.08);
+
+                // Calculate velocity based on difference
+                const velocity = Math.abs(this.scroll.target - this.scroll.current);
+
+                // Smoothly interpolate the velocity visual factor
+                // We track a separate "visual velocity" so the melt doesn't snap instantly
+                this.scroll.velocity = THREE.MathUtils.lerp(this.scroll.velocity, velocity, 0.1);
+
+                // Update meshes
+                this.meshes.forEach(mesh => {
+                    // Update position based on scroll
+                    mesh.position.y = mesh.userData.y + this.scroll.current;
+
+                    // Update Uniforms
+                    mesh.material.uniforms.uTime.value = time;
+                    mesh.material.uniforms.uScrollVelocity.value = this.scroll.velocity;
+
+                    // Optional: Parallax effect on x-axis based on mouse could go here
+                });
+
+                this.renderer.render(this.scene, this.camera);
+                requestAnimationFrame(this.render.bind(this));
+            }
+        }
+
+        // Initialize
+        window.onload = () => {
+            new App();
+        };
+
+    </script>
+</body>
+</html>
